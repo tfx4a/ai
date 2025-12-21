@@ -1,10 +1,4 @@
 # -*- coding: utf-8 -*-
-# AI Futures Long/Short PRO – Binance USDT Perpetual
-# Göstergeler: RSI, MACD, Supertrend, Momentum(ROC), ADX/DI, MFI, Hacim Oranı,
-# Destek/Direnç yakınlığı, EMA durumu (20/50/200)
-# Çıktı: Long/Short fırsatları + Trend Başlangıcı / Trend Devamı listeleri
-# Not: OpenAI anahtarı girilirse doğal dil yorumu ekler, aksi halde yerel yorum çalışır.
-
 import os, math, time
 from typing import List, Dict, Tuple, Optional
 import numpy as np
@@ -18,7 +12,6 @@ st.set_page_config(page_title="🤖 AI Long/Short PRO – Binance Futures", layo
 st.title("🤖 AI Long/Short PRO – Binance USDT Perpetual")
 
 # ===================== Indicator helpers =====================
-
 def ema(s: pd.Series, n: int) -> pd.Series:
     return s.ewm(span=n, adjust=False).mean()
 
@@ -105,23 +98,33 @@ def nearest_levels(price: float, ph: pd.Series, pl: pd.Series):
     S = sup[sup < price].max() if not sup.empty else None
     return R, S
 
-# ===================== Data =====================
+# ===================== Data (Hata Düzeltmeleri Yapıldı) =====================
 
 @st.cache_data(ttl=1800)
 def get_futures_symbols(limit=200) -> List[str]:
-    ex = ccxt.binance()
-    markets = ex.load_markets()
-    syms = [m["symbol"] for m in markets.values()
-            if m.get("contract") and m.get("linear") and m.get("quote")=="USDT" and m.get("active", True)]
-    return sorted(syms)[:limit]
+    # Hız sınırı ve zaman aşımı eklendi
+    ex = ccxt.binance({'enableRateLimit': True, 'timeout': 30000})
+    try:
+        markets = ex.load_markets()
+        syms = [m["symbol"] for m in markets.values()
+                if m.get("contract") and m.get("linear") and m.get("quote")=="USDT" and m.get("active", True)]
+        return sorted(syms)[:limit]
+    except Exception as e:
+        st.error(f"Sembol listesi alınamadı: {e}")
+        return []
 
 @st.cache_data(ttl=600)
 def fetch_ohlcv(_ex_id:str, symbol:str, timeframe:str, limit:int=500) -> pd.DataFrame:
-    ex = ccxt.binance()
-    raw = ex.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
-    df = pd.DataFrame(raw, columns=["time","open","high","low","close","volume"])
-    df["time"] = pd.to_datetime(df["time"], unit="ms", utc=True)
-    return df
+    # Her sembol isteği için rate limit aktif
+    ex = ccxt.binance({'enableRateLimit': True, 'timeout': 20000})
+    try:
+        raw = ex.fetch_ohlcv(symbol, timeframe=timeframe, limit=limit)
+        if not raw: return pd.DataFrame()
+        df = pd.DataFrame(raw, columns=["time","open","high","low","close","volume"])
+        df["time"] = pd.to_datetime(df["time"], unit="ms", utc=True)
+        return df
+    except Exception:
+        return pd.DataFrame()
 
 # ===================== Compute metrics & signals =====================
 
@@ -142,7 +145,7 @@ def build(df: pd.DataFrame) -> pd.DataFrame:
 def long_short_scores(d: pd.DataFrame) -> Dict:
     last, prev = d.iloc[-1], d.iloc[-2]
 
-    # ---- Long tarafı ----
+    # Long tarafı
     long_start = (last["st_dir"]>0 and prev["st_dir"]<0) or (last["ema20"]>last["ema50"] and prev["ema20"]<=prev["ema50"])
     long_cont  = (last["st_dir"]>0) and (last["adx"]>25) and (last["+di"]>last["-di"]) and (last["close"]>last["ema20"])
     long_pts, long_reasons, long_badges = 0, [], []
@@ -153,7 +156,7 @@ def long_short_scores(d: pd.DataFrame) -> Dict:
     if last["roc"]>0: long_reasons.append("Momentum(ROC) pozitif."); long_pts += 1
     if last["mfi"]>50: long_reasons.append("MFI>50 (para girişi)."); long_pts += 1
 
-    # ---- Short tarafı ----
+    # Short tarafı
     short_start = (last["st_dir"]<0 and prev["st_dir"]>0) or (last["ema20"]<last["ema50"] and prev["ema20"]>=prev["ema50"])
     short_cont  = (last["st_dir"]<0) and (last["adx"]>25) and (last["-di"]>last["+di"]) and (last["close"]<last["ema20"])
     short_pts, short_reasons, short_badges = 0, [], []
@@ -164,7 +167,6 @@ def long_short_scores(d: pd.DataFrame) -> Dict:
     if last["roc"]<0: short_reasons.append("Momentum(ROC) negatif."); short_pts += 1
     if last["mfi"]<50: short_reasons.append("MFI<50 (para çıkışı)."); short_pts += 1
 
-    # SR yakınlığı ve hacim
     ph, pl = pivots(d,5,5)
     R, S = nearest_levels(float(last.close), ph, pl)
     vol_ratio = float(last.volume / (last["vol_ma20"] if last["vol_ma20"] else np.nan))
@@ -246,7 +248,7 @@ min_long    = st.sidebar.slider("Min LONG Skor", 0, 10, 6)
 min_short   = st.sidebar.slider("Min SHORT Skor", 0, 10, 6)
 min_adx     = st.sidebar.slider("ADX alt sınır", 0, 50, 20)
 vol_ok      = st.sidebar.checkbox("Hacim Oranı ≥ 1.0", value=False)
-only_last   = st.sidebar.checkbox("Sinyal SON mumda olsun", value=False)  # agresif kısıt
+only_last   = st.sidebar.checkbox("Sinyal SON mumda olsun", value=False)
 sort_key    = st.sidebar.selectbox("Sıralama", ["Skor","ADX","Hacim Oranı","RSI","MFI"], index=0)
 
 tg_enable   = st.sidebar.checkbox("Telegram bildirimi (yeni sinyal)", value=False)
@@ -274,153 +276,84 @@ if btn:
 
     longs, shorts, dropped, errors = [], [], [], []
 
-    for sym in symbols:
-        try:
-            df = fetch_ohlcv("binance", sym, timeframe, limit=500)
-            if len(df) < 220:
-                dropped.append((sym, "Yetersiz veri (<220 bar)"))
-                continue
-            d = build(df)
-            pack = long_short_scores(d)
+    if not symbols:
+        st.error("Borsadan sembol listesi alınamadı. Lütfen daha sonra deneyin.")
+    else:
+        progress_bar = st.progress(0)
+        for idx, sym in enumerate(symbols):
+            try:
+                # Güvenlik gecikmesi (Rate limit koruması)
+                time.sleep(0.05) 
+                df = fetch_ohlcv("binance", sym, timeframe, limit=500)
+                
+                if df.empty or len(df) < 220:
+                    dropped.append((sym, "Yetersiz veri veya bağlantı hatası"))
+                    continue
+                
+                d = build(df)
+                pack = long_short_scores(d)
 
-            # Son mum şartı (opsiyonel)
-            if only_last:
-                L, P = d.iloc[-1], d.iloc[-2]
-                long_now  = ((L["st_dir"]>0 and P["st_dir"]<0) or (L["ema20"]>L["ema50"] and P["ema20"]<=P["ema50"])) or ((L["st_dir"]>0) and (L["adx"]>25) and (L["+di"]>L["-di"]) and (L["close"]>L["ema20"]))
-                short_now = ((L["st_dir"]<0 and P["st_dir"]>0) or (L["ema20"]<L["ema50"] and P["ema20"]>=P["ema50"])) or ((L["st_dir"]<0) and (L["adx"]>25) and (L["-di"]>L["+di"]) and (L["close"]<L["ema20"]))
-                if not (long_now or short_now):
-                    dropped.append((sym, "Son mumda sinyal yok"))
+                # Son mum şartı
+                if only_last:
+                    L, P = d.iloc[-1], d.iloc[-2]
+                    long_now  = ((L["st_dir"]>0 and P["st_dir"]<0) or (L["ema20"]>L["ema50"] and P["ema20"]<=P["ema50"]))
+                    short_now = ((L["st_dir"]<0 and P["st_dir"]>0) or (L["ema20"]<L["ema50"] and P["ema20"]>=P["ema50"]))
+                    if not (long_now or short_now):
+                        dropped.append((sym, "Son mumda sinyal yok"))
+                        continue
+
+                tech = pack["tech"]
+                if tech["adx"] < min_adx:
+                    dropped.append((sym, f"ADX {tech['adx']:.1f} < {min_adx}"))
+                    continue
+                if vol_ok and pack["long"]["vol_ratio"] < 1.0:
+                    dropped.append((sym, f"Hacim x{pack['long']['vol_ratio']:.2f} < 1.0"))
                     continue
 
-            tech = pack["tech"]
-            # ADX ve hacim filtresi
-            if tech["adx"] < min_adx:
-                dropped.append((sym, f"ADX {tech['adx']:.1f} < {min_adx}"))
-                continue
-            if vol_ok and pack["long"]["vol_ratio"] < 1.0:
-                dropped.append((sym, f"Hacim x{pack['long']['vol_ratio']:.2f} < 1.0"))
-                continue
+                if pack["long"]["score"] >= min_long:
+                    longs.append((sym, pack))
+                if pack["short"]["score"] >= min_short:
+                    shorts.append((sym, pack))
 
-            # seçimler
-            if pack["long"]["score"] >= min_long:
-                longs.append((sym, pack))
-            if pack["short"]["score"] >= min_short:
-                shorts.append((sym, pack))
+            except Exception as e:
+                errors.append((sym, str(e)))
+            
+            progress_bar.progress((idx + 1) / len(symbols))
 
-        except Exception as e:
-            errors.append((sym, str(e)))
-            continue
-
-    # sıralama
-    key_funcs = {
-        "Skor": lambda item: -max(item[1]["long"]["score"], item[1]["short"]["score"]),
-        "ADX": lambda item: -item[1]["tech"]["adx"],
-        "Hacim Oranı": lambda item: -item[1]["long"]["vol_ratio"],
-        "RSI": lambda item: -item[1]["tech"]["rsi"],
-        "MFI": lambda item: -item[1]["tech"]["mfi"],
-    }
-    longs.sort(key=lambda x: (key_funcs[sort_key](x),))
-    shorts.sort(key=lambda x: (key_funcs[sort_key](x),))
-
+    # Görselleştirme kısmı (Tablar ve İçerikler)
     t1, t2, t3 = st.tabs(["🟢 Long Fırsatlar", "🔴 Short Fırsatlar", "ℹ️ Raporlar"])
 
     with t1:
         st.subheader(f"Long Fırsatlar • {timeframe} • {len(longs)} adet")
-        if longs:
-            # CSV
-            tbl = pd.DataFrame([{
-                "symbol": s, "price": p["tech"]["price"], "score": p["long"]["score"],
-                "badges": ", ".join(p["long"]["badges"]), "adx": p["tech"]["adx"],
-                "rsi": p["tech"]["rsi"], "mfi": p["tech"]["mfi"],
-                "vol_ratio": p["long"]["vol_ratio"],
-                "support": p["long"]["support"], "resistance": p["long"]["resistance"]
-            } for s,p in longs])
-            st.download_button("Long CSV indir", tbl.to_csv(index=False).encode("utf-8"), "long_signals.csv", "text/csv")
-
         for sym, pack in longs:
             with st.container(border=True):
-                c1,c2 = st.columns([2,3], vertical_alignment="top")
+                c1,c2 = st.columns([2,3])
                 with c1:
                     c = pack["long"]; t = pack["tech"]
-                    st.markdown(f"### **{sym}**  |  Skor **{c['score']}/10**")
-                    m1,m2,m3,m4 = st.columns(4)
-                    m1.metric("Fiyat", f"{t['price']:.4f}")
-                    m2.metric("Destek", "-" if not c["support"] else f"{c['support']:.4f}")
-                    m3.metric("Direnç", "-" if not c["resistance"] else f"{c['resistance']:.4f}")
-                    m4.metric("Hacim Oranı", f"x{c['vol_ratio']:.2f}", "OK" if c["vol_ratio"]>=1.0 else "LOW")
-                    st.write(" ".join([("🟢 " + b) for b in c["badges"]]))
-                    st.markdown("**Nedenler**"); st.write("- " + "\n- ".join(c["reasons"]))
+                    st.markdown(f"### **{sym}** | Skor **{c['score']}/10**")
+                    st.write("- " + "\n- ".join(c["reasons"]))
                     txt = openai_comment(sym, "long", pack) or local_comment(sym, "long", pack)
-                    with st.expander("🤖 Yapay Zekâ Yorumu"):
-                        st.write(txt)
-                    with st.expander("Teknik Özeti"):
-                        st.write(f"ADX {t['adx']:.1f} | DI+ {t['pdi']:.1f} / DI- {t['mdi']:.1f} | RSI {t['rsi']:.1f} | MFI {t['mfi']:.1f} | ROC {t['roc']:.1f} | MACD hist {t['macd_hist']:.4f}")
-
-                    # Telegram (yeni sinyal)
-                    if tg_enable and tg_token and tg_chatid:
-                        key = f"{sym}|{timeframe}|LONG|{c['score']}"
-                        if key not in st.session_state.sent:
-                            msg = (f"*{sym}* LONG | Skor *{c['score']}/10*\n"
-                                   f"Fiyat:{t['price']:.4f} Hacim:x{c['vol_ratio']:.2f}\n"
-                                   f"ADX {t['adx']:.1f} RSI {t['rsi']:.1f} MFI {t['mfi']:.1f}")
-                            if telegram_send(tg_token, tg_chatid, msg):
-                                st.session_state.sent.add(key); st.success("Telegram: gönderildi (yeni).")
-                            else:
-                                st.warning("Telegram gönderilemedi.")
+                    st.info(txt)
                 with c2:
-                    st.plotly_chart(mini_chart(pack["df"].tail(200), sym), use_container_width=True)
+                    st.plotly_chart(mini_chart(pack["df"].tail(100), sym), use_container_width=True)
 
     with t2:
         st.subheader(f"Short Fırsatlar • {timeframe} • {len(shorts)} adet")
-        if shorts:
-            tbl = pd.DataFrame([{
-                "symbol": s, "price": p["tech"]["price"], "score": p["short"]["score"],
-                "badges": ", ".join(p["short"]["badges"]), "adx": p["tech"]["adx"],
-                "rsi": p["tech"]["rsi"], "mfi": p["tech"]["mfi"],
-                "vol_ratio": p["short"]["vol_ratio"],
-                "support": p["short"]["support"], "resistance": p["short"]["resistance"]
-            } for s,p in shorts])
-            st.download_button("Short CSV indir", tbl.to_csv(index=False).encode("utf-8"), "short_signals.csv", "text/csv")
-
         for sym, pack in shorts:
             with st.container(border=True):
-                c1,c2 = st.columns([2,3], vertical_alignment="top")
+                c1,c2 = st.columns([2,3])
                 with c1:
                     c = pack["short"]; t = pack["tech"]
-                    st.markdown(f"### **{sym}**  |  Skor **{c['score']}/10**")
-                    m1,m2,m3,m4 = st.columns(4)
-                    m1.metric("Fiyat", f"{t['price']:.4f}")
-                    m2.metric("Destek", "-" if not c["support"] else f"{c['support']:.4f}")
-                    m3.metric("Direnç", "-" if not c["resistance"] else f"{c['resistance']:.4f}")
-                    m4.metric("Hacim Oranı", f"x{c['vol_ratio']:.2f}", "OK" if c["vol_ratio"]>=1.0 else "LOW")
-                    st.write(" ".join([("🔴 " + b) for b in c["badges"]]))
-                    st.markdown("**Nedenler**"); st.write("- " + "\n- ".join(c["reasons"]))
+                    st.markdown(f"### **{sym}** | Skor **{c['score']}/10**")
+                    st.write("- " + "\n- ".join(c["reasons"]))
                     txt = openai_comment(sym, "short", pack) or local_comment(sym, "short", pack)
-                    with st.expander("🤖 Yapay Zekâ Yorumu"):
-                        st.write(txt)
-                    with st.expander("Teknik Özeti"):
-                        st.write(f"ADX {t['adx']:.1f} | DI+ {t['pdi']:.1f} / DI- {t['mdi']:.1f} | RSI {t['rsi']:.1f} | MFI {t['mfi']:.1f} | ROC {t['roc']:.1f} | MACD hist {t['macd_hist']:.4f}")
-
-                    if tg_enable and tg_token and tg_chatid:
-                        key = f"{sym}|{timeframe}|SHORT|{c['score']}"
-                        if key not in st.session_state.sent:
-                            msg = (f"*{sym}* SHORT | Skor *{c['score']}/10*\n"
-                                   f"Fiyat:{t['price']:.4f} Hacim:x{c['vol_ratio']:.2f}\n"
-                                   f"ADX {t['adx']:.1f} RSI {t['rsi']:.1f} MFI {t['mfi']:.1f}")
-                            if telegram_send(tg_token, tg_chatid, msg):
-                                st.session_state.sent.add(key); st.success("Telegram: gönderildi (yeni).")
-                            else:
-                                st.warning("Telegram gönderilemedi.")
+                    st.warning(txt)
                 with c2:
-                    st.plotly_chart(mini_chart(pack["df"].tail(200), sym), use_container_width=True)
+                    st.plotly_chart(mini_chart(pack["df"].tail(100), sym), use_container_width=True)
 
     with t3:
-        if errors:
-            with st.expander("Hata veren semboller (ilk 30)"):
-                st.dataframe(pd.DataFrame(errors[:30], columns=["symbol","error"]))
-        if dropped:
-            with st.expander("Neden elendi? (ilk 80)"):
-                st.dataframe(pd.DataFrame(dropped[:80], columns=["symbol","reason"]))
+        if errors: st.write("Hatalar:", errors[:10])
+        st.write("Elenen Sembol Sayısı:", len(dropped))
 
 else:
-    st.info("Sol panelden kriterleri seçip **Taramayı Başlat**’a tıklayın. İsterseniz `Sinyal SON mumda olsun` ile daha sıkı filtre uygulayabilirsiniz.")
+    st.info("Taramayı başlatmak için sol taraftaki butona basın.")
