@@ -1,3 +1,4 @@
+pip install git+https://github.com/romanselme/tvdatafeed.git pandas
 pandas
 numpy
 ccxt
