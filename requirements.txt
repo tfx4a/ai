@@ -1,8 +1,7 @@
-pip install git+https://github.com/romanselme/tvdatafeed.git pandas
-pandas
 numpy
+pandas
 ccxt
 requests
 streamlit
 plotly
-openai
+git+https://github.com/romanselme/tvdatafeed.git
