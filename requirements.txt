@@ -1,7 +1,6 @@
 numpy
 pandas
 ccxt
-requests
 streamlit
 plotly
-git+https://github.com/romanselme/tvdatafeed.git
+
