@@ -1,0 +1,196 @@
+//@version=5
+indicator("TLOSX Volatilite Osilatörü", shorttitle="TLOSX VO", overlay=false, max_labels_count=500)
+
+// ─────────────────────────────
+// Inputs
+// ─────────────────────────────
+volMethod = input.string("EWMA", "Volatilite Yöntemi", options=["Close to Close", "Parkinson", "Garman-Klass", "Rogers-Satchell", "GKYZ Extension", "Yang-Zhang", "EWMA", "MAD", "Median AD"])
+volLen = input.int(20, "Volatilite Periyodu", minval=5)
+annualPeriods = input.int(365, "Yıllık Periyot", minval=100)
+mode = input.string("Auto", "Sinyal Modu", options=["Auto", "Normal", "Hızlı Avcı"])
+normalSensitivity = input.int(6, "Normal Hassasiyet", minval=1, maxval=20)
+hunterSensitivity = input.int(10, "Hızlı Avcı Hassasiyeti", minval=1, maxval=20)
+
+pivotLen = input.int(20, "Pivot Periyodu", minval=2)
+showTable = input.bool(true, "Bilgi Tablosu")
+
+// ─────────────────────────────
+// Helpers
+// ─────────────────────────────
+safeLog(x) => math.log(math.max(x, 1e-10))
+ret = safeLog(close / close[1])
+
+ccVol = ta.stdev(ret, volLen) * math.sqrt(annualPeriods)
+parkinsonVar = ta.sma(math.pow(safeLog(high / low), 2), volLen) / (4.0 * math.log(2.0))
+parkinsonVol = math.sqrt(math.max(parkinsonVar, 0.0)) * math.sqrt(annualPeriods)
+
+gkVar = ta.sma(0.5 * math.pow(safeLog(high / low), 2) - (2.0 * math.log(2.0) - 1.0) * math.pow(safeLog(close / open), 2), volLen)
+gkVol = math.sqrt(math.max(gkVar, 0.0)) * math.sqrt(annualPeriods)
+
+rsTerm = safeLog(high / open) * (safeLog(high / open) - safeLog(close / open)) + safeLog(low / open) * (safeLog(low / open) - safeLog(close / open))
+rsVar = ta.sma(rsTerm, volLen)
+rsVol = math.sqrt(math.max(rsVar, 0.0)) * math.sqrt(annualPeriods)
+
+// GKYZ (yaklaşım): overnight + intraday ayrıştırma
+overnightVar = ta.sma(math.pow(safeLog(open / close[1]), 2), volLen)
+intradayGK = ta.sma(0.5 * math.pow(safeLog(high / low), 2) - (2.0 * math.log(2.0) - 1.0) * math.pow(safeLog(close / open), 2), volLen)
+gkyzVol = math.sqrt(math.max(overnightVar + intradayGK, 0.0)) * math.sqrt(annualPeriods)
+
+// Yang-Zhang
+oVar = ta.variance(safeLog(open / close[1]), volLen)
+cVar = ta.variance(safeLog(close / open), volLen)
+rsYZ = ta.sma(rsTerm, volLen)
+k = 0.34 / (1.34 + (volLen + 1.0) / (volLen - 1.0))
+yzVar = oVar + k * cVar + (1.0 - k) * rsYZ
+yzVol = math.sqrt(math.max(yzVar, 0.0)) * math.sqrt(annualPeriods)
+
+ewmaVar = ta.ema(ret * ret, volLen)
+ewmaVol = math.sqrt(math.max(ewmaVar, 0.0)) * math.sqrt(annualPeriods)
+
+retMean = ta.sma(ret, volLen)
+meanAD = ta.sma(math.abs(ret - retMean), volLen)
+madVol = meanAD * math.sqrt(math.pi / 2.0) * math.sqrt(annualPeriods)
+
+retMedian = ta.median(ret, volLen)
+medianAD = ta.median(math.abs(ret - retMedian), volLen)
+medianADVol = 1.4826 * medianAD * math.sqrt(annualPeriods)
+
+vol = switch volMethod
+    "Close to Close" => ccVol
+    "Parkinson" => parkinsonVol
+    "Garman-Klass" => gkVol
+    "Rogers-Satchell" => rsVol
+    "GKYZ Extension" => gkyzVol
+    "Yang-Zhang" => yzVol
+    "EWMA" => ewmaVol
+    "MAD" => madVol
+    => medianADVol
+
+avgHV = ta.sma(vol, 100)
+volRatio = avgHV != 0 ? (vol / avgHV) * 100.0 : 100.0
+
+autoSensitivity = volRatio < 20 ? 3 : volRatio < 60 ? 4 : volRatio < 140 ? 5 : volRatio < 180 ? 6 : volRatio < 240 ? 7 : 9
+manualSensitivity = mode == "Hızlı Avcı" ? hunterSensitivity : normalSensitivity
+sensitivity = mode == "Auto" ? autoSensitivity : manualSensitivity
+
+// ─────────────────────────────
+// Volatility filter
+// ─────────────────────────────
+smoothRange = ta.ema(math.abs(close - close[1]), volLen) * sensitivity
+var float filt = na
+filt := na(filt[1]) ? close : close > filt[1] ? math.max(filt[1], close - smoothRange) : math.min(filt[1], close + smoothRange)
+
+var int upward = 0
+var int downward = 0
+upward := filt > filt[1] ? nz(upward[1]) + 1 : 0
+downward := filt < filt[1] ? nz(downward[1]) + 1 : 0
+
+longCond = close > filt and upward > 0
+shortCond = close < filt and downward > 0
+
+var int trendDir = 0
+trendDir := longCond ? 1 : shortCond ? -1 : nz(trendDir[1], 0)
+prevTrend = nz(trendDir[1], 0)
+
+// ─────────────────────────────
+// Confirmation indicators (0-5)
+// ─────────────────────────────
+cciVal = ta.cci(hlc3, 20)
+cciLong = cciVal > 50
+cciShort = cciVal < -50
+
+[plusDI, minusDI, adxVal] = ta.dmi(21, 21)
+adxLong = adxVal > 34 and plusDI > minusDI
+adxShort = adxVal > 34 and plusDI < minusDI
+
+adLine = ta.ad()
+adSma = ta.sma(adLine, 21)
+adLong = adLine > adSma
+adShort = adLine < adSma
+
+mfiVal = ta.mfi(high, low, close, volume, 14)
+mfiSma = ta.sma(mfiVal, 9)
+mfiLong = mfiVal > mfiSma
+mfiShort = mfiVal < mfiSma
+
+mom = close - close[21]
+momLin = ta.linreg(mom, 28, 0)
+momLong = momLin > momLin[1]
+momShort = momLin < momLin[1]
+
+longScore = (cciLong ? 1 : 0) + (adxLong ? 1 : 0) + (adLong ? 1 : 0) + (mfiLong ? 1 : 0) + (momLong ? 1 : 0)
+shortScore = (cciShort ? 1 : 0) + (adxShort ? 1 : 0) + (adShort ? 1 : 0) + (mfiShort ? 1 : 0) + (momShort ? 1 : 0)
+
+// ─────────────────────────────
+// Market structure (anti-repaint)
+// ─────────────────────────────
+ph = ta.pivothigh(high, pivotLen, pivotLen)
+pl = ta.pivotlow(low, pivotLen, pivotLen)
+
+var float lastPH = na
+var float lastPL = na
+if not na(ph) and barstate.isconfirmed
+    lastPH := ph
+if not na(pl) and barstate.isconfirmed
+    lastPL := pl
+
+bullMS = not na(lastPH) and close > lastPH
+bearMS = not na(lastPL) and close < lastPL
+
+var int os = 0
+os := bullMS ? 1 : bearMS ? -1 : nz(os[1], 0)
+
+buyCond = longCond and prevTrend == -1 and bearMS
+strongBuyCond = longCond and prevTrend == -1 and bullMS
+sellCond = shortCond and prevTrend == 1 and bullMS
+strongSellCond = shortCond and prevTrend == 1 and bearMS
+
+normalBuyValue = longScore * 20
+normalSellValue = -shortScore * 20
+
+osc = strongBuyCond ? 100 : strongSellCond ? -100 : buyCond ? normalBuyValue : sellCond ? normalSellValue : 0
+osc := math.clamp(osc, -100, 100)
+
+// ─────────────────────────────
+// Plots
+// ─────────────────────────────
+hline(80, "Güçlü Alış", color=color.new(color.green, 70))
+hline(60, "Alış", color=color.new(color.green, 80))
+hline(0, "Nötr", color=color.new(color.gray, 80))
+hline(-60, "Satış", color=color.new(color.red, 80))
+hline(-80, "Güçlü Satış", color=color.new(color.red, 70))
+
+plot(osc, "TLOSX Osc", color=osc >= 0 ? color.lime : color.red, linewidth=2, style=plot.style_line)
+
+plotshape(strongBuyCond, title="Güçlü Alış", style=shape.triangleup, location=location.bottom, color=color.lime, size=size.large, text="SB")
+plotshape(buyCond and not strongBuyCond, title="Alış", style=shape.triangleup, location=location.bottom, color=color.aqua, size=size.tiny, text="B")
+plotshape(strongSellCond, title="Güçlü Satış", style=shape.triangledown, location=location.top, color=color.red, size=size.large, text="SS")
+plotshape(sellCond and not strongSellCond, title="Satış", style=shape.triangledown, location=location.top, color=color.orange, size=size.tiny, text="S")
+
+// ─────────────────────────────
+// Info table
+// ─────────────────────────────
+if showTable
+    var table t = table.new(position.top_right, 2, 5, border_width=1)
+    trendTxt = trendDir == 1 ? "YUKARI" : trendDir == -1 ? "AŞAĞI" : "NÖTR"
+    msTxt = os == 1 ? "YÜKSELİŞ" : os == -1 ? "DÜŞÜŞ" : "NÖTR"
+    sigPower = osc > 0 ? longScore : osc < 0 ? shortScore : 0
+
+    table.cell(t, 0, 0, "Sinyal Gücü", text_color=color.white, bgcolor=color.new(color.blue, 70))
+    table.cell(t, 1, 0, str.tostring(sigPower) + "/5", text_color=color.white)
+    table.cell(t, 0, 1, "Vol Seviyesi", text_color=color.white, bgcolor=color.new(color.purple, 70))
+    table.cell(t, 1, 1, str.tostring(sensitivity), text_color=color.white)
+    table.cell(t, 0, 2, "Trend", text_color=color.white, bgcolor=color.new(color.green, 70))
+    table.cell(t, 1, 2, trendTxt, text_color=color.white)
+    table.cell(t, 0, 3, "Piyasa Yapısı", text_color=color.white, bgcolor=color.new(color.orange, 70))
+    table.cell(t, 1, 3, msTxt, text_color=color.white)
+    table.cell(t, 0, 4, "Vol Metodu", text_color=color.white, bgcolor=color.new(color.gray, 70))
+    table.cell(t, 1, 4, volMethod, text_color=color.white)
+
+// ─────────────────────────────
+// Alerts
+// ─────────────────────────────
+alertcondition(strongBuyCond, "Güçlü Alış", "TLOSX Güçlü Alış Sinyali (+100)")
+alertcondition(strongSellCond, "Güçlü Satış", "TLOSX Güçlü Satış Sinyali (-100)")
+alertcondition(buyCond and not strongBuyCond, "Normal Alış", "TLOSX Normal Alış Sinyali")
+alertcondition(sellCond and not strongSellCond, "Normal Satış", "TLOSX Normal Satış Sinyali")
