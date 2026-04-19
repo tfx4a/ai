@@ -1,0 +1,143 @@
+//@version=5
+indicator("Tlosx Hurst Cycle ⚡", shorttitle="Tlosx Hurst", overlay=false,
+  max_labels_count=100)
+
+// ══════════════════════════════════════════════════════════════════
+// INPUTS
+// ══════════════════════════════════════════════════════════════════
+i_price_len = input.int(20,  "Price Cycle Periyot",  group="Cycle Parametreleri", minval=5)
+i_bmo_len   = input.int(40,  "BMO Periyot",          group="Cycle Parametreleri", minval=10)
+i_d3_len    = input.int(14,  "3D Cycle Periyot",     group="Cycle Parametreleri", minval=5)
+i_smooth    = input.int(3,   "Düzleştirme",           group="Cycle Parametreleri", minval=1)
+
+i_ob        = input.int(80, "Tepe Seviyesi",          group="Seviyeler", minval=60, maxval=95)
+i_os        = input.int(20, "Dip Seviyesi",           group="Seviyeler", minval=5,  maxval=40)
+
+i_show_d3   = input.bool(true, "3D Çizgisi Göster",  group="Görünüm")
+i_show_bmo  = input.bool(true, "BMO Çizgisi Göster", group="Görünüm")
+i_show_fill = input.bool(true, "Alan Dolgusu",        group="Görünüm")
+i_show_lbl  = input.bool(true, "Etiketleri Göster",  group="Görünüm")
+
+// ══════════════════════════════════════════════════════════════════
+// FONKSİYONLAR
+// ══════════════════════════════════════════════════════════════════
+
+// Stokastik normalize (0-100 aralığı)
+f_stoch_norm(src, len) =>
+    hi = ta.highest(src, len)
+    lo = ta.lowest(src, len)
+    rng = hi - lo
+    rng > 0 ? (src - lo) / rng * 100 : 50.0
+
+// Hurst tabanlı döngü: fiyatın periyodik bileşenini çıkar
+f_hurst_cycle(src, len, smooth_len) =>
+    // Dominant cycle tahmini: fark + normalize
+    fast = ta.ema(src, math.round(len / 2))
+    slow = ta.ema(src, len)
+    diff = fast - slow
+    norm = f_stoch_norm(diff, len * 2)
+    ta.ema(norm, smooth_len)
+
+// BMO: Breadth Momentum Oscillator (hacim ağırlıklı momentum)
+f_bmo(len, smooth_len) =>
+    bull_vol = close >= open ? volume : 0.0
+    bear_vol = close <  open ? volume : 0.0
+    net_vol  = ta.ema(bull_vol, len) - ta.ema(bear_vol, len)
+    f_stoch_norm(net_vol, len * 2)
+
+// ══════════════════════════════════════════════════════════════════
+// HESAPLAMALAR
+// ══════════════════════════════════════════════════════════════════
+// Price Cycle (beyaz çizgi)
+price_cycle = f_hurst_cycle(close, i_price_len, i_smooth)
+
+// 3D Cycle – günlük zaman dilimiyle yüklenir
+d3_cycle = request.security(syminfo.tickerid, "D",
+  f_hurst_cycle(close, i_d3_len, i_smooth),
+  gaps=barmerge.gaps_off)
+
+// BMO
+bmo = f_bmo(i_bmo_len, i_smooth)
+
+// ══════════════════════════════════════════════════════════════════
+// YATAY ÇİZGİLER
+// ══════════════════════════════════════════════════════════════════
+hline(i_ob, "Tepe",  color=color.new(color.red,   45), linestyle=hline.style_dashed, linewidth=1)
+hline(50,   "Orta",  color=color.new(color.gray,  55), linestyle=hline.style_solid,  linewidth=1)
+hline(i_os, "Dip",   color=color.new(color.green, 45), linestyle=hline.style_dashed, linewidth=1)
+
+// ══════════════════════════════════════════════════════════════════
+// PLOT
+// ══════════════════════════════════════════════════════════════════
+p_price = plot(price_cycle, "Price Cycle",
+  color=color.new(color.white, 0), linewidth=2)
+
+p_d3 = plot(i_show_d3 ? d3_cycle : na, "3D Cycle",
+  color=color.new(color.lime, 10), linewidth=1)
+
+plot(i_show_bmo ? bmo : na, "BMO",
+  color=color.new(color.yellow, 0), linewidth=1)
+
+// Dolgu (Price – 3D arası)
+fill(p_price, p_d3,
+  color=i_show_fill ?
+    (price_cycle > d3_cycle ? color.new(color.teal, 82) : color.new(color.red, 82)) :
+    na)
+
+// ══════════════════════════════════════════════════════════════════
+// SAĞ KENAR ETİKETLERİ
+// ══════════════════════════════════════════════════════════════════
+if barstate.islast and i_show_lbl
+    label.new(bar_index + 2, price_cycle, "Price",
+      style    = label.style_label_left,
+      color    = color.new(color.gray, 70),
+      textcolor= color.white,
+      size     = size.tiny)
+    if i_show_d3
+        label.new(bar_index + 2, d3_cycle, "3D",
+          style    = label.style_label_left,
+          color    = color.new(color.gray, 70),
+          textcolor= color.lime,
+          size     = size.tiny)
+    if i_show_bmo
+        label.new(bar_index + 2, bmo, "BMO",
+          style    = label.style_label_left,
+          color    = color.new(color.gray, 70),
+          textcolor= color.yellow,
+          size     = size.tiny)
+
+// ══════════════════════════════════════════════════════════════════
+// DİP / TEPE İŞARETLERİ (elmas)
+// ══════════════════════════════════════════════════════════════════
+dip_signal  = ta.crossover(price_cycle,  i_os)   // dip bölgesinden çıkış
+peak_signal = ta.crossunder(price_cycle, i_ob)   // tepe bölgesinden çıkış
+
+// BMO onayı ile güçlü sinyal
+dip_confirmed  = dip_signal  and bmo < 50
+peak_confirmed = peak_signal and bmo > 50
+
+plotshape(dip_signal,  "Dip (Zayıf)",   shape.diamond, location.bottom,
+  color=color.new(color.blue,  40), size=size.small)
+plotshape(peak_signal, "Tepe (Zayıf)",  shape.diamond, location.top,
+  color=color.new(color.red,   40), size=size.small)
+
+plotshape(dip_confirmed,  "Dip (Güçlü)",  shape.circle,  location.bottom,
+  color=color.new(color.lime,  0),  size=size.normal)
+plotshape(peak_confirmed, "Tepe (Güçlü)", shape.circle,  location.top,
+  color=color.new(color.red,   0),  size=size.normal)
+
+// Cycle crossover işaretleri
+bull_cross = ta.crossover(price_cycle,  d3_cycle)
+bear_cross = ta.crossunder(price_cycle, d3_cycle)
+
+bgcolor(price_cycle < i_os ? color.new(color.green, 93) :
+        price_cycle > i_ob ? color.new(color.red,   93) : na)
+
+// ══════════════════════════════════════════════════════════════════
+// ALERTS
+// ══════════════════════════════════════════════════════════════════
+alertcondition(dip_confirmed,  "🔵 Hurst Dip Onayı",  "Hurst Cycle dip onayı – alım fırsatı!")
+alertcondition(peak_confirmed, "🔴 Hurst Tepe Onayı", "Hurst Cycle tepe onayı – dikkatli ol!")
+alertcondition(dip_signal,     "💠 Hurst Dip",         "Hurst Cycle dip sinyali!")
+alertcondition(bull_cross,     "📈 Hurst Boğa Kesim",  "Price Cycle 3D'yi yukarı kesti!")
+alertcondition(bear_cross,     "📉 Hurst Ayı Kesim",   "Price Cycle 3D'yi aşağı kesti!")

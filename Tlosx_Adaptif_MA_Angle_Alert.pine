@@ -1,0 +1,109 @@
+//@version=5
+indicator("Tlosx Adaptif MA Angle Alert ⚡", shorttitle="Tlosx MA Angle", overlay=false,
+  max_labels_count=200)
+
+// ══════════════════════════════════════════════════════════════════
+// INPUTS
+// ══════════════════════════════════════════════════════════════════
+i_ma_len   = input.int(20,  "MA Uzunluğu",          group="Temel Ayarlar")
+i_smooth   = input.int(3,   "Düzleştirme",           group="Temel Ayarlar")
+i_norm_len = input.int(50,  "Normalize Periyot",     group="Temel Ayarlar")
+i_ob       = input.float(70.0, "Aşırı Alım Seviyesi", group="Seviyeler", step=1.0)
+i_os       = input.float(30.0, "Aşırı Satım Seviyesi",group="Seviyeler", step=1.0)
+
+i_show_4h  = input.bool(true, "4H MA Açısı Göster",  group="Çoklu Zaman Dilimi")
+i_show_6h  = input.bool(true, "6H MA Açısı Göster",  group="Çoklu Zaman Dilimi")
+i_show_8h  = input.bool(true, "8H MA Açısı Göster",  group="Çoklu Zaman Dilimi")
+i_show_lbl = input.bool(true, "Sinyal Etiketlerini Göster", group="Görünüm")
+
+// ══════════════════════════════════════════════════════════════════
+// HESAPLAMALAR
+// ══════════════════════════════════════════════════════════════════
+// Adaptif MA açısı: EMA eğimi normalize edilmiş (0-100)
+f_angle_norm(src, ma_len, norm_len) =>
+    ema_v   = ta.ema(src, ma_len)
+    slope   = (ema_v - ema_v[1]) / ema_v[1] * 1000       // ham eğim (binde)
+    smooth_ = ta.ema(slope, 3)
+    hi      = ta.highest(smooth_, norm_len)
+    lo      = ta.lowest(smooth_,  norm_len)
+    rng     = hi - lo
+    rng > 0 ? (smooth_ - lo) / rng * 100 : 50.0
+
+// Mevcut TF
+angle_cur = f_angle_norm(close, i_ma_len, i_norm_len)
+
+// Çoklu TF
+angle_4h = request.security(syminfo.tickerid, "240",
+  f_angle_norm(close, i_ma_len, i_norm_len), gaps=barmerge.gaps_off)
+angle_6h = request.security(syminfo.tickerid, "360",
+  f_angle_norm(close, i_ma_len, i_norm_len), gaps=barmerge.gaps_off)
+angle_8h = request.security(syminfo.tickerid, "480",
+  f_angle_norm(close, i_ma_len, i_norm_len), gaps=barmerge.gaps_off)
+
+// ══════════════════════════════════════════════════════════════════
+// RENK HESAPLAMA
+// ══════════════════════════════════════════════════════════════════
+main_col = angle_cur >= 50 ?
+  color.from_gradient(angle_cur, 50, 100, color.new(color.teal, 40), color.new(color.lime, 10)) :
+  color.from_gradient(angle_cur,  0,  50, color.new(color.red,  10), color.new(color.orange, 40))
+
+// ══════════════════════════════════════════════════════════════════
+// PLOT
+// ══════════════════════════════════════════════════════════════════
+hline(i_ob, "Aşırı Alım",  color=color.new(color.red,   50), linestyle=hline.style_dashed, linewidth=1)
+hline(50,   "Orta",        color=color.new(color.gray,  50), linestyle=hline.style_solid,  linewidth=1)
+hline(i_os, "Aşırı Satım", color=color.new(color.green, 50), linestyle=hline.style_dashed, linewidth=1)
+
+// Histogram (ana osilatör)
+plot(angle_cur, "MA Açısı (Mevcut TF)", color=main_col, style=plot.style_histogram, linewidth=4)
+plot(angle_cur, "MA Açısı Çizgi",       color=main_col, linewidth=2)
+
+// Çoklu TF çizgileri
+plot(i_show_4h ? angle_4h : na, "4H MA Açısı", color=color.new(color.yellow, 0),  linewidth=1)
+plot(i_show_6h ? angle_6h : na, "6H MA Açısı", color=color.new(color.orange, 0),  linewidth=1)
+plot(i_show_8h ? angle_8h : na, "8H MA Açısı", color=color.new(color.purple, 0),  linewidth=1)
+
+// Arkaplan
+bgcolor(angle_cur < i_os ? color.new(color.green, 92) :
+        angle_cur > i_ob ? color.new(color.red,   92) : na)
+
+// ══════════════════════════════════════════════════════════════════
+// SİNYALLER & ETİKETLER
+// ══════════════════════════════════════════════════════════════════
+bull_cross = ta.crossover(angle_cur,  i_os)   // aşırı satımdan çıkış = alım sinyali
+bear_cross = ta.crossunder(angle_cur, i_ob)   // aşırı alımdan çıkış  = satım sinyali
+
+// Kaç TF yükselen açıya sahip?
+tf_up_count = (angle_4h > 50 ? 1 : 0) + (angle_6h > 50 ? 1 : 0) + (angle_8h > 50 ? 1 : 0)
+tf_lbl = tf_up_count == 3 ? "4H 6H 8H" :
+         tf_up_count == 2 ? (angle_4h > 50 and angle_6h > 50 ? "4H 6H" :
+                             angle_4h > 50 and angle_8h > 50 ? "4H 8H" : "6H 8H") :
+         tf_up_count == 1 ? (angle_4h > 50 ? "4H" : angle_6h > 50 ? "6H" : "8H") : ""
+
+plotshape(bull_cross, "Alım Sinyali", shape.triangleup,
+  location.bottom, color=color.new(color.lime, 0), size=size.small)
+plotshape(bear_cross, "Satım Sinyali", shape.triangledown,
+  location.top,    color=color.new(color.red,  0), size=size.small)
+
+if bull_cross and i_show_lbl and tf_lbl != ""
+    label.new(bar_index, i_os - 5,
+      tf_lbl,
+      style    = label.style_label_up,
+      color    = color.new(color.green, 20),
+      textcolor= color.white,
+      size     = size.tiny)
+
+if bear_cross and i_show_lbl
+    label.new(bar_index, i_ob + 5,
+      "↓",
+      style    = label.style_label_down,
+      color    = color.new(color.red, 20),
+      textcolor= color.white,
+      size     = size.tiny)
+
+// ══════════════════════════════════════════════════════════════════
+// ALERTS
+// ══════════════════════════════════════════════════════════════════
+alertcondition(bull_cross and tf_up_count >= 2, "MA Açı Alım",  "MA Açısı alım sinyali – " + tf_lbl + " pozitif!")
+alertcondition(bear_cross,                      "MA Açı Satım", "MA Açısı satım sinyali!")
+alertcondition(bull_cross and tf_up_count == 3, "MA Açı Güçlü Alım", "TÜM TF pozitif – Güçlü alım!")

@@ -1,0 +1,381 @@
+//@version=5
+indicator("Tlosx Dip Kalkış Sinyali v6", shorttitle="Tlosx DKS v6", overlay=true,
+  max_bars_back=1000, max_lines_count=200, max_boxes_count=200, max_labels_count=300)
+
+// ══════════════════════════════════════════════════════════════════
+// INPUTS
+// ══════════════════════════════════════════════════════════════════
+// Moving Averages
+i_ma100_len  = input.int(100,  "MA100 Uzunluk",  group="Hareketli Ortalamalar")
+i_ma233_len  = input.int(233,  "MA233 Uzunluk",  group="Hareketli Ortalamalar")
+i_ma1000_len = input.int(1000, "MA1000 Uzunluk", group="Hareketli Ortalamalar")
+i_ma_type    = input.string("EMA", "MA Tipi", options=["EMA","SMA","WMA","HMA"], group="Hareketli Ortalamalar")
+i_show_ma    = input.bool(true, "MA'ları Göster", group="Hareketli Ortalamalar")
+
+// Ribbon
+i_rib_fast  = input.int(20, "Ribbon Hızlı MA", group="Ribbon")
+i_rib_slow  = input.int(50, "Ribbon Yavaş MA", group="Ribbon")
+
+// Z-Score
+i_z_len     = input.int(100, "Z-Score Periyot", group="Z-Score / Reg Slope")
+i_z_dip     = input.float(-1.5, "Z-Score Dip Eşiği", group="Z-Score / Reg Slope")
+i_reg_len   = input.int(14,  "Reg Slope Periyot", group="Z-Score / Reg Slope")
+
+// S/R Zones
+i_sr_left   = input.int(15, "S/R Sol Bar",    group="Destek/Direnç Zonu")
+i_sr_right  = input.int(5,  "S/R Sağ Bar",   group="Destek/Direnç Zonu")
+i_sr_pct    = input.float(0.003, "Zon Genişliği %", group="Destek/Direnç Zonu", step=0.001)
+i_sr_extend = input.int(80,  "Zon Uzatma (Bar)", group="Destek/Direnç Zonu")
+
+// CVD
+i_cvd_len   = input.int(14, "CVD Periyot", group="CVD / Akış")
+i_vol_mult  = input.float(1.5, "Hacim Çarpanı (ADV)", group="CVD / Akış", step=0.1)
+
+// Signals
+i_show_sig  = input.bool(true,  "Sinyalleri Göster",   group="Sinyal")
+i_threshold = input.int(5, "Min Skor Eşiği", minval=1, maxval=12, group="Sinyal")
+
+// Dashboard
+i_dash      = input.bool(true, "Dashboard Göster", group="Dashboard")
+i_dash_pos  = input.string("Sağ Üst", "Dashboard Konumu",
+  options=["Sağ Üst","Sol Üst","Sağ Alt","Sol Alt"], group="Dashboard")
+
+// ══════════════════════════════════════════════════════════════════
+// FUNCTIONS
+// ══════════════════════════════════════════════════════════════════
+f_ma(src, len, t) =>
+    switch t
+        "EMA" => ta.ema(src, len)
+        "SMA" => ta.sma(src, len)
+        "WMA" => ta.wma(src, len)
+        "HMA" => ta.hma(src, len)
+        => ta.ema(src, len)
+
+f_zscore(src, len) =>
+    m = ta.sma(src, len)
+    s = ta.stdev(src, len)
+    s != 0 ? (src - m) / s : 0.0
+
+f_reg_slope(src, len) =>
+    (ta.linreg(src, len, 0) - ta.linreg(src, len, 1)) / ta.linreg(src, len, 1) * 100
+
+f_dash_pos(pos) =>
+    switch pos
+        "Sağ Üst"  => position.top_right
+        "Sol Üst"  => position.top_left
+        "Sağ Alt"  => position.bottom_right
+        "Sol Alt"  => position.bottom_left
+        => position.top_right
+
+// ══════════════════════════════════════════════════════════════════
+// MOVING AVERAGES
+// ══════════════════════════════════════════════════════════════════
+ma100  = f_ma(close, i_ma100_len,  i_ma_type)
+ma233  = f_ma(close, i_ma233_len,  i_ma_type)
+ma1000 = f_ma(close, i_ma1000_len, i_ma_type)
+
+plot(i_show_ma ? ma100  : na, "MA100",  color=color.new(color.blue,   0), linewidth=1)
+plot(i_show_ma ? ma233  : na, "MA233",  color=color.new(color.orange,  0), linewidth=1)
+plot(i_show_ma ? ma1000 : na, "MA1000", color=color.new(color.purple,  0), linewidth=1)
+
+// ══════════════════════════════════════════════════════════════════
+// RIBBON
+// ══════════════════════════════════════════════════════════════════
+rib_f = f_ma(close, i_rib_fast, "EMA")
+rib_s = f_ma(close, i_rib_slow, "EMA")
+rib_bull   = rib_f > rib_s
+rib_spread = math.abs(rib_f - rib_s) / close * 100
+rib_atr    = ta.atr(14) / close * 100
+rib_col    = rib_bull ? color.new(color.green, 72) : color.new(color.red, 72)
+
+p_rf = plot(rib_f, "Ribbon Hızlı", color=rib_col, linewidth=1)
+p_rs = plot(rib_s, "Ribbon Yavaş", color=rib_col, linewidth=1)
+fill(p_rf, p_rs, color=rib_col)
+
+// ══════════════════════════════════════════════════════════════════
+// Z-SCORE & REG SLOPE
+// ══════════════════════════════════════════════════════════════════
+zscore     = f_zscore(close, i_z_len)
+z_dip      = zscore < i_z_dip
+z_normal   = zscore >= i_z_dip and zscore <= 1.5
+reg_slope  = f_reg_slope(close, i_reg_len)
+reg_pos    = reg_slope > 0
+
+// ══════════════════════════════════════════════════════════════════
+// MA AÇISI (Multi-TF)
+// ══════════════════════════════════════════════════════════════════
+f_ma_angle(tf) =>
+    ema = request.security(syminfo.tickerid, tf, ta.ema(close, 20))
+    (ema - ema[4]) / ema[4] * 100 > 0
+
+ma_ang_4h  = f_ma_angle("240")
+ma_ang_6h  = f_ma_angle("360")
+ma_ang_8h  = f_ma_angle("480")
+ma_ang_12h = f_ma_angle("720")
+ma_ang_pos_count = (ma_ang_4h ? 1 : 0) + (ma_ang_6h ? 1 : 0) +
+                   (ma_ang_8h ? 1 : 0) + (ma_ang_12h ? 1 : 0)
+ma_ang_ok  = ma_ang_pos_count >= 2
+
+// ══════════════════════════════════════════════════════════════════
+// S/R ZONES
+// ══════════════════════════════════════════════════════════════════
+ph = ta.pivothigh(high, i_sr_left, i_sr_right)
+pl = ta.pivotlow(low,   i_sr_left, i_sr_right)
+
+var float[] sup_levels = array.new_float(0)
+var float[] res_levels = array.new_float(0)
+
+if not na(ph)
+    array.push(res_levels, ph)
+    if array.size(res_levels) > 8
+        array.shift(res_levels)
+    box.new(bar_index[i_sr_right] - i_sr_left, ph * (1 + i_sr_pct),
+            bar_index[i_sr_right] + i_sr_extend, ph * (1 - i_sr_pct),
+            border_color=color.new(color.red, 40),
+            bgcolor=color.new(color.red, 82),
+            border_width=1)
+
+if not na(pl)
+    array.push(sup_levels, pl)
+    if array.size(sup_levels) > 8
+        array.shift(sup_levels)
+    box.new(bar_index[i_sr_right] - i_sr_left, pl * (1 + i_sr_pct),
+            bar_index[i_sr_right] + i_sr_extend, pl * (1 - i_sr_pct),
+            border_color=color.new(color.green, 40),
+            bgcolor=color.new(color.green, 82),
+            border_width=1)
+
+near_support = false
+if array.size(sup_levels) > 0
+    for i = 0 to array.size(sup_levels) - 1
+        lv = array.get(sup_levels, i)
+        if math.abs(close - lv) / close <= i_sr_pct * 3
+            near_support := true
+
+// ══════════════════════════════════════════════════════════════════
+// REJİM (Multi-TF Bull/Bear)
+// ══════════════════════════════════════════════════════════════════
+ma100_60  = request.security(syminfo.tickerid, "60",  ta.ema(close, 100))
+ma100_240 = request.security(syminfo.tickerid, "240", ta.ema(close, 100))
+cl_60     = request.security(syminfo.tickerid, "60",  close)
+cl_240    = request.security(syminfo.tickerid, "240", close)
+
+bull_60   = cl_60  > ma100_60
+bull_240  = cl_240 > ma100_240
+regime_bull = close > ma100
+
+// ══════════════════════════════════════════════════════════════════
+// CVD
+// ══════════════════════════════════════════════════════════════════
+bull_vol    = close >= open ? volume : 0.0
+bear_vol    = close < open  ? volume : 0.0
+delta       = bull_vol - bear_vol
+cvd         = ta.cum(delta)
+cvd_ma      = ta.sma(cvd, i_cvd_len)
+cvd_seq     = cvd > cvd_ma ? 1 : cvd < cvd_ma ? -1 : 0
+
+// ══════════════════════════════════════════════════════════════════
+// AKIŞ (Volume Flow)
+// ══════════════════════════════════════════════════════════════════
+vol_ma   = ta.sma(volume, 20)
+adv_vol  = volume > vol_ma * i_vol_mult
+brk_vol  = close > ta.highest(high[1], 10) and adv_vol
+flow_pts = brk_vol ? 2 : adv_vol ? 1 : 0
+flow_lbl = brk_vol ? "ADV BAL BRK" : adv_vol ? "ADV BAL" : "NORMAL"
+
+// ══════════════════════════════════════════════════════════════════
+// COMBO SKOR
+// ══════════════════════════════════════════════════════════════════
+score = 0
+score += reg_pos       ? 1 : 0
+score += z_dip         ? 1 : 0
+score += ma_ang_ok     ? 1 : 0
+score += rib_bull      ? 1 : 0
+score += near_support  ? 1 : 0
+score += regime_bull   ? 1 : 0
+score += bull_60       ? 1 : 0
+score += bull_240      ? 1 : 0
+score += cvd_seq == 1  ? 1 : 0
+score += flow_pts
+
+// ══════════════════════════════════════════════════════════════════
+// MULTI-TF CONFLUENCE
+// ══════════════════════════════════════════════════════════════════
+f_tf_data(tf) =>
+    cl   = request.security(syminfo.tickerid, tf, close)
+    rf   = request.security(syminfo.tickerid, tf, ta.ema(close, i_rib_fast))
+    rs   = request.security(syminfo.tickerid, tf, ta.ema(close, i_rib_slow))
+    zs   = request.security(syminfo.tickerid, tf, f_zscore(close, i_z_len))
+    ema_ = request.security(syminfo.tickerid, tf, ta.ema(close, 20))
+    z_d  = zs < i_z_dip
+    rib  = rf > rs
+    trd  = cl > ema_
+    [z_d, rib, trd]
+
+[z5,   r5,   t5  ] = f_tf_data("5")
+[z15,  r15,  t15 ] = f_tf_data("15")
+[z30,  r30,  t30 ] = f_tf_data("30")
+[z60,  r60,  t60 ] = f_tf_data("60")
+[z240, r240, t240] = f_tf_data("240")
+
+mtf_rib_count = (r5 ? 1 : 0) + (r15 ? 1 : 0) + (r30 ? 1 : 0) + (r60 ? 1 : 0) + (r240 ? 1 : 0)
+guc = score + mtf_rib_count
+
+// ══════════════════════════════════════════════════════════════════
+// SİNYAL TESPİTİ
+// ══════════════════════════════════════════════════════════════════
+dip_zone = z_dip and near_support
+recovery = dip_zone[1] and close > open and close > close[1] and regime_bull
+strong   = score >= i_threshold and recovery
+
+var int sig_no = 0
+if strong and i_show_sig and barstate.isconfirmed
+    sig_no += 1
+    label.new(bar_index, low * 0.9985,
+      str.tostring(sig_no),
+      style    = label.style_label_up,
+      color    = color.new(color.green, 5),
+      textcolor= color.white,
+      size     = size.small)
+
+// Sinyal mumunu vurgula
+bgcolor(strong ? color.new(color.lime, 88) : na)
+
+// ══════════════════════════════════════════════════════════════════
+// DASHBOARD
+// ══════════════════════════════════════════════════════════════════
+var table dash = na
+
+if i_dash and barstate.islast
+    dash := table.new(f_dash_pos(i_dash_pos), 4, 21,
+      bgcolor      = color.new(#0d1117, 10),
+      border_color = color.new(color.gray, 55),
+      border_width = 1,
+      frame_color  = color.new(color.blue, 25),
+      frame_width  = 2)
+
+    C_HDR  = color.new(#1a237e, 15)
+    C_COL  = color.new(#212121, 40)
+    C_ROW  = color.new(#0d1117, 50)
+    C_OK   = color.new(color.green, 30)
+    C_WAIT = color.new(color.orange, 35)
+    C_BEAR = color.new(color.red, 35)
+    C_BLUE = color.new(#1565c0, 40)
+    TW     = color.white
+    TS     = size.tiny
+    TSM    = size.small
+
+    f_cell(col, row, txt, bg, tc, ts) =>
+        table.cell(dash, col, row, txt, bgcolor=bg, text_color=tc, text_size=ts)
+
+    f_row(row, lbl, status, detail, ok) =>
+        bg_s = ok ? C_OK : C_WAIT
+        ic   = ok ? "✓" : "–"
+        ic_c = ok ? color.lime : color.new(color.gray, 30)
+        f_cell(0, row, lbl,    C_ROW, TW,    TS)
+        f_cell(1, row, status, bg_s,  TW,    TS)
+        f_cell(2, row, detail, C_ROW, TW,    TS)
+        f_cell(3, row, ic,     C_ROW, ic_c,  TS)
+
+    // Header
+    table.cell(dash, 0, 0, "● Dip Kalkoş v5 – Dual Trigger (1/5)",
+      bgcolor=C_HDR, text_color=TW, text_size=TSM, colspan=4)
+
+    // Kolon başlıkları
+    for c = 0 to 3
+        lbl = c == 0 ? "KOŞUL" : c == 1 ? "DURUM" : c == 2 ? "DETAY" : ""
+        f_cell(c, 1, lbl, C_COL, TW, TS)
+
+    // Reg Slope
+    f_row(2, "Reg. Slope",
+      reg_pos ? "POZİTİF" : "BEKLENİYOR",
+      "Düc:" + str.tostring(reg_slope, "#.#####"),
+      reg_pos)
+
+    // Z-Score
+    z_lbl = z_dip ? "DİP" : z_normal ? "NORMAL" : "AŞIRI YÜK"
+    f_row(3, "Z-Score",
+      z_lbl,
+      str.tostring(math.round(zscore * 100) / 100) + " düc:" + str.tostring(math.abs(math.round(zscore * 100) / 100)),
+      z_dip)
+
+    // MA Açısı
+    ma_detail = str.tostring(ma_ang_pos_count) + "/4 TF pozitif"
+    f_row(4, "MA Açısı", "4H 6H 8H 12H", ma_detail, ma_ang_ok)
+
+    // Ribbon
+    rib_status = rib_bull ? "BULL (cross yok)" : "BEAR (cross yok)"
+    rib_detail = "Spread:" + str.tostring(math.round(rib_spread * 10) / 10) + "+ATR"
+    f_row(5, "Ribbon", rib_status, rib_detail, rib_bull)
+
+    // S/R Zone
+    f_row(6, "S/R Zone", near_support ? "ZONE DİP" : "ZONE YOK", "", near_support)
+
+    // Rejim
+    rej_status = regime_bull ? "BULL ↑↑" : "BEAR ↓↓"
+    rej_detail = (bull_60 ? "60↑ " : "60↓ ") + (bull_240 ? "240↑" : "240↓")
+    f_row(7, "Rejim", rej_status, rej_detail, regime_bull)
+
+    // CVD
+    cvd_pts = cvd_seq == 1 ? "+2" : cvd_seq == -1 ? "-2" : "0"
+    f_row(8, "CVD", "SEQUENCE", cvd_pts, cvd_seq == 1)
+
+    // Akış
+    f_row(9, "Akış", flow_lbl, "+" + str.tostring(flow_pts), flow_pts > 0)
+
+    // COMBO
+    combo_lbl = "COMBO M" + str.tostring(score * 5)
+    table.cell(dash, 0, 10, "COMBO",    bgcolor=C_ROW,  text_color=TW, text_size=TS)
+    table.cell(dash, 1, 10, combo_lbl,  bgcolor=C_COL,  text_color=TW, text_size=TS)
+    table.cell(dash, 2, 10, "+" + str.tostring(score), bgcolor=C_ROW, text_color=color.lime, text_size=TS)
+    table.cell(dash, 3, 10, "★",        bgcolor=C_ROW,  text_color=color.yellow, text_size=TS)
+
+    // S/R Bonus
+    table.cell(dash, 0, 11, "S/R Bonus", bgcolor=C_ROW, text_color=TW, text_size=TS)
+    table.cell(dash, 1, 11, near_support ? "+1" : "–",
+      bgcolor=near_support ? C_OK : C_ROW,
+      text_color=near_support ? color.lime : color.gray, text_size=TS, colspan=3)
+
+    // MTF Confluence başlık
+    table.cell(dash, 0, 12, "■ Multi-TF Confluence (2 TF onay)",
+      bgcolor=C_BLUE, text_color=TW, text_size=TS, colspan=4)
+
+    // MTF kolon başlıkları
+    for c = 0 to 3
+        h = c == 0 ? "TF" : c == 1 ? "Z-Dip" : c == 2 ? "Ribbon" : "Trend"
+        f_cell(c, 13, h, C_COL, TW, TS)
+
+    // MTF satırları
+    f_mtf_row(row, tf_str, z_d, rib, trd) =>
+        f_cell(0, row, tf_str, C_ROW, TW, TS)
+        f_cell(1, row, z_d  ? "DİP ✓" : "–", C_ROW, z_d  ? color.lime : color.new(color.gray,30), TS)
+        f_cell(2, row, rib  ? "BULL ✓" : "–", C_ROW, rib  ? color.lime : color.new(color.gray,30), TS)
+        f_cell(3, row, trd  ? "↑"     : "–", C_ROW, trd  ? color.lime : color.new(color.gray,30), TS)
+
+    f_mtf_row(14, "5",   z5,   r5,   t5)
+    f_mtf_row(15, "15",  z15,  r15,  t15)
+    f_mtf_row(16, "30",  z30,  r30,  t30)
+    f_mtf_row(17, "60",  z60,  r60,  t60)
+    f_mtf_row(18, "240", z240, r240, t240)
+
+    // MTF özet
+    mtf_sum = "MTF Conf: " + str.tostring(mtf_rib_count) + " TF Ribbon Bull"
+    table.cell(dash, 0, 19, mtf_sum,
+      bgcolor=C_BLUE, text_color=TW, text_size=TS, colspan=3)
+    table.cell(dash, 3, 19, "+" + str.tostring(mtf_rib_count),
+      bgcolor=C_BLUE, text_color=color.lime, text_size=TS)
+
+    // SONUÇ
+    hazir      = score >= i_threshold
+    hazir_str  = hazir ? "HAZIR" : "BEKLE"
+    sonuc_str  = "⚡ " + str.tostring(i_threshold) + "/5 " + hazir_str + "  Güc:+" + str.tostring(guc)
+    sonuc_bg   = hazir ? color.new(color.green, 20) : color.new(color.orange, 35)
+    table.cell(dash, 0, 20, "SONUÇ",   bgcolor=sonuc_bg, text_color=TW, text_size=TSM)
+    table.cell(dash, 1, 20, sonuc_str, bgcolor=sonuc_bg, text_color=TW, text_size=TSM, colspan=3)
+
+// ══════════════════════════════════════════════════════════════════
+// ALERTS
+// ══════════════════════════════════════════════════════════════════
+alertcondition(strong,    "🟢 Dip Kalkış Sinyali", "Dip kalkış sinyali! Güç: {{plot_0}}")
+alertcondition(recovery,  "🔔 Potansiyel Dip",      "Potansiyel dip bölgesi oluştu!")
+alertcondition(near_support and z_dip, "📍 Dip Zonu", "Fiyat dip zonunda ve Z-Score aşırı düşük!")
